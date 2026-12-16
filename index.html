@@ -10571,9 +10571,9 @@
   }
   function saveSummary(p){
     var langs = ((p.journey && p.journey.langs) || []).filter(function(l){ return LANG_META[l]; }).map(function(l){ return LANG_META[l].flag; }).join(' ');
-    return _t('{flags} · {xp} XP · {relays} relays cleared · {words} words learned', {flags:langs || '—', xp:p.xp||0, relays:(p.stats && p.stats.relaysCleared)||0, words:(p.learned||[]).length});
+    return _t('{flags} · {xp} XP · {relays} relays cleared · {words} words learned', {flags:langs || '—', xp:Number(p.xp)||0, relays:Number(p.stats && p.stats.relaysCleared)||0, words:(p.learned||[]).length});
   }
-  function applyImportedSave(p){ try{ localStorage.setItem(KEY, JSON.stringify(p)); }catch(e){ toast(_t('⚠️ Could not write the save on this device.')); return; } cloudMarkImported(); toast(_t('💾 Progress restored — reloading…')); setTimeout(function(){ location.reload(); }, 600); }
+  function applyImportedSave(p){ try{ localStorage.setItem(KEY, JSON.stringify(p)); }catch(e){ toast(_t('⚠️ Could not write the save on this device.')); return; } holdPersist = true; cloudMarkImported(); toast(_t('💾 Progress restored — reloading…')); setTimeout(function(){ location.reload(); }, 600); }
   function renderTransferPanel(){
     var b = el.transferBody;
     b.innerHTML = '<p class="preview-sub" style="margin:0 0 10px;">'+_t('Progress is stored on this device only. To carry it to another device, copy the code below there and use <b>Import</b>; or paste a code from another device to replace what is here.')+'</p>'+
@@ -10605,15 +10605,13 @@
      player picks one. The session lives in AUTH_KEY, outside the save, so it never lands in a transfer code. ---- */
   var CLOUD_URL = 'https://bkhcjuftpruwytafrbcz.supabase.co', CLOUD_KEY = 'sb_publishable_JpaoWz8dNpL_wKL4U6zOeQ_ry266-d3';
   var AUTH_KEY = 'polyglotBistro.auth', SYNC_KEY = 'polyglotBistro.sync';
-  var cloud = {auth:null, meta:{uid:null, rev:null, dirty:false}, status:'out', err:'', busy:false, timer:null, seq:0, row:null, last:0, wantAdopt:false};   /* wantAdopt: the first sync after boot or sign-in may swap in a newer online save; later syncs only report it */
+  var cloud = {auth:null, meta:{uid:null, rev:null, dirty:false}, status:'out', err:'', busy:false, timer:null, seq:0, row:null, last:0, wantAdopt:false, epoch:0, startSeq:0};   /* wantAdopt: the first sync after boot or sign-in may swap in a newer online save; later syncs only report it */
   function lsGet(k){ try{ var v = localStorage.getItem(k); return v ? JSON.parse(v) : null; }catch(e){ return null; } }
   function lsSet(k, v){ try{ if(v===null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); }catch(e){} }
   function cloudSignedIn(){ return !!cloud.auth; }
   function canon(v){ if(Array.isArray(v)) return '['+v.map(canon).join(',')+']'; if(v && typeof v==='object') return '{'+Object.keys(v).sort().map(function(k){ return JSON.stringify(k)+':'+canon(v[k]); }).join(',')+'}'; return JSON.stringify(v); }
   function cloudSnapshot(){ var d = JSON.parse(JSON.stringify(save)); d.learned = Array.from(learnedSet); d.facts = Array.from(factsShown); return d; }
   function cloudValid(p){ return !!(p && typeof p==='object' && !Array.isArray(p) && p.journey && Array.isArray(p.journey.langs) && p.stats && typeof p.stats==='object' && (p.xp===undefined || typeof p.xp==='number') && (p.learned===undefined || Array.isArray(p.learned))); }
-  function cloudProgress(p){ var s = p.stats || {}; return [(p.warp && p.warp.jumps) || 0, s.xpLifetime || 0, s.relaysCleared || 0, (p.learned || []).length]; }
-  function cloudDominates(a, b){ var x = cloudProgress(a), y = cloudProgress(b); return x.every(function(v, i){ return v >= y[i]; }); }
   function localHasProgress(){ return (save.xp||0)>0 || (save.stats.relaysCleared||0)>0 || learnedSet.size>0 || Object.keys(save.clearedDungeons||{}).length>0 || ((save.warp&&save.warp.jumps)||0)>0; }
   function cfetch(path, o){
     o = o || {}; var h = {'apikey':CLOUD_KEY, 'Content-Type':'application/json'}; if(o.token) h.Authorization = 'Bearer '+o.token; if(o.prefer) h.Prefer = o.prefer;
@@ -10631,6 +10629,7 @@
     lsSet(AUTH_KEY, cloud.auth);
   }
   function clearAuth(){
+    cloud.epoch++; cloud.busy = false; cloud.wantAdopt = false;
     cloud.auth = null; cloud.row = null; cloud.meta = {uid:null, rev:null, dirty:false}; lsSet(AUTH_KEY, null); lsSet(SYNC_KEY, null);
     if(cloud.timer){ clearTimeout(cloud.timer); cloud.timer = null; }
     setCloudStatus('out');
@@ -10638,15 +10637,29 @@
   var refreshing = null;
   function cloudToken(){
     var a = cloud.auth; if(!a) return Promise.reject(new Error('signed-out'));
+    var st = lsGet(AUTH_KEY);   /* another tab may have refreshed already: refresh tokens are single-use */
+    if(st && st.uid===a.uid && typeof st.access_token==='string' && typeof st.refresh_token==='string' && +st.expires_at > a.expires_at){ a = cloud.auth = {access_token:st.access_token, refresh_token:st.refresh_token, expires_at:+st.expires_at, uid:st.uid, email:typeof st.email==='string' ? st.email : a.email}; }
     if(a.expires_at - 60 > Date.now()/1000) return Promise.resolve(a.access_token);
     if(!refreshing){
       refreshing = cfetch('/auth/v1/token?grant_type=refresh_token', {method:'POST', body:{refresh_token:a.refresh_token}}).then(function(r){ setAuth(r); return cloud.auth.access_token; })
-        .catch(function(e){ if(e.status===400 || e.status===401 || e.status===403){ clearAuth(); toast(_t('☁️ Your online session expired — sign in again to keep syncing. Progress on this device is untouched.')); } throw e; })
+        .catch(function(e){
+          var st2 = lsGet(AUTH_KEY);
+          if(st2 && cloud.auth && st2.uid===cloud.auth.uid && st2.refresh_token!==a.refresh_token){ cloud.auth = {access_token:st2.access_token, refresh_token:st2.refresh_token, expires_at:+st2.expires_at, uid:st2.uid, email:typeof st2.email==='string' ? st2.email : ''}; return cloud.auth.access_token; }
+          if(e.status===400 || e.status===401 || e.status===403){ clearAuth(); toast(_t('☁️ Your online session expired — sign in again to keep syncing. Progress on this device is untouched.')); } throw e; })
         .then(function(t){ refreshing = null; return t; }, function(e){ refreshing = null; throw e; });
     }
     return refreshing;
   }
-  function cloudRest(method, qs, body, keepalive){ return cloudToken().then(function(t){ return cfetch('/rest/v1/saves'+qs, {method:method, token:t, body:body, prefer:'return=representation', keepalive:keepalive}); }); }
+  function cloudRest(method, qs, body, keepalive, retried){
+    var ep = cloud.epoch;
+    return cloudToken().then(function(t){ return cfetch('/rest/v1/saves'+qs, {method:method, token:t, body:body, prefer:'return=representation', keepalive:keepalive}); }).then(function(r){
+      if(ep!==cloud.epoch){ var e = new Error('stale'); e.stale = true; throw e; }   /* signed out or switched account while this was in flight */
+      return r;
+    }, function(e){
+      if(e && e.status===401 && !retried && cloud.auth && ep===cloud.epoch){ cloud.auth.expires_at = 0; return cloudRest(method, qs, body, keepalive, true); }   /* clock skew or a revoked token: one forced refresh */
+      throw e;
+    });
+  }
   function cloudUidQs(){ return 'user_id=eq.'+encodeURIComponent(cloud.auth.uid); }
   function cloudWhen(iso){ try{ return new Date(iso).toLocaleString(); }catch(e){ return ''; } }
   function cloudStatusText(){
@@ -10662,13 +10675,14 @@
     if(!el.cloudOverlay.hidden && cloud.auth){ renderCloudPanel(); }
   }
   function cloudError(e){
-    if(!cloud.auth) return;
+    if(!cloud.auth || (e && e.stale)) return;
+    if(cloud.wantAdopt){ cloud.wantAdopt = false; if(cloud.seq!==cloud.startSeq && cloud.meta.rev!==null){ cloud.meta.dirty = true; lsSet(SYNC_KEY, cloud.meta); } }   /* a failed first sync must not reload the page later, mid-round */
     if(e && e.status===undefined){ setCloudStatus('offline'); cloudSchedule(60000); return; }
     if(e && (e.status>=500 || e.status===429)){ setCloudStatus('error', e.message); cloudSchedule(60000); return; }
     setCloudStatus('error', (e && e.message) || '?');
   }
   function cloudSchedule(ms){ if(cloud.timer) return; cloud.timer = setTimeout(function(){ cloud.timer = null; cloudSync({push:cloud.meta.rev!==null && cloud.meta.dirty}); }, ms); }
-  function cloudSynced(row, dirty){ var m = cloud.meta; m.uid = cloud.auth.uid; m.rev = row.rev; m.at = row.updated_at; m.dirty = dirty; lsSet(SYNC_KEY, m); cloud.row = null; cloud.wantAdopt = false; cloud.last = Date.now(); setCloudStatus(dirty ? 'dirty' : 'idle'); if(dirty) cloudSchedule(5000); }
+  function cloudSynced(row, dirty){ var m = cloud.meta; m.uid = cloud.auth.uid; m.rev = row.rev; m.at = row.updated_at; m.dirty = dirty; m.sent = null; lsSet(SYNC_KEY, m); cloud.row = null; cloud.wantAdopt = false; cloud.last = Date.now(); setCloudStatus(dirty ? 'dirty' : 'idle'); if(dirty) cloudSchedule(5000); }
   function cloudAdopt(row){
     holdPersist = true;
     try{ localStorage.setItem(KEY, JSON.stringify(row.data)); }catch(e){ holdPersist = false; setCloudStatus('error', _t('Could not write the save on this device.')); return; }
@@ -10678,11 +10692,13 @@
   function cloudTooBig(data){ if(JSON.stringify(data).length > 200000){ setCloudStatus('error', _t('The save is too large to upload.')); return true; } return false; }
   function cloudInsert(depth){
     var data = cloudSnapshot(), seq = cloud.seq; if(cloudTooBig(data)) return Promise.resolve();
+    cloud.meta.sent = fnvHex(canon(data)); lsSet(SYNC_KEY, cloud.meta);
     return cloudRest('POST', '', {user_id:cloud.auth.uid, data:data}).then(function(rows){ cloudSynced(rows[0], cloud.seq!==seq); },
       function(e){ if(e.status===409 && !depth) return cloudStep({}, 1); throw e; });
   }
   function cloudPatch(rev, o){
     var data = cloudSnapshot(), seq = cloud.seq; if(cloudTooBig(data)) return Promise.resolve();
+    cloud.meta.sent = fnvHex(canon(data)); lsSet(SYNC_KEY, cloud.meta);
     return cloudRest('PATCH', '?'+cloudUidQs()+'&rev=eq.'+rev, {data:data}, !!(o && o.keepalive) && JSON.stringify(data).length < 60000).then(function(rows){
       if(!rows || !rows.length) return cloudStep({}, 0);   /* the online copy moved on (or was deleted): find out where things stand */
       cloudSynced(rows[0], cloud.seq!==seq);
@@ -10694,7 +10710,10 @@
       var row = rows && rows[0];
       if(!row) return cloudInsert(depth);
       if(!cloudValid(row.data)){ setCloudStatus('error', _t('The online save could not be read.')); return; }
-      if(m.uid===cloud.auth.uid && m.rev===row.rev){ if(m.dirty) return cloudPatch(row.rev, o); cloudSynced(row, false); return; }
+      if(m.sent && m.uid===cloud.auth.uid && m.rev!==null && row.rev===m.rev+1 && fnvHex(canon(row.data))===m.sent){   /* our own upload landed while the page was closing */
+        cloudSynced(row, fnvHex(canon(cloudSnapshot()))!==m.sent); return;
+      }
+      if(m.uid===cloud.auth.uid && m.rev===row.rev && (!m.at || m.at===row.updated_at)){ if(m.dirty) return cloudPatch(row.rev, o); cloudSynced(row, cloud.wantAdopt && cloud.seq!==cloud.startSeq); return; }
       var mayAdopt = !!(o.adopt || cloud.wantAdopt) && !o.soft;
       if(m.rev===null || m.uid!==cloud.auth.uid){
         if(!localHasProgress()){ if(mayAdopt) return cloudAdopt(row); cloud.row = row; setCloudStatus('newer'); return; }
@@ -10702,8 +10721,7 @@
         cloud.row = row; cloud.wantAdopt = false; setCloudStatus('conflict'); return;
       }
       if(!m.dirty){ if(mayAdopt) return cloudAdopt(row); cloud.row = row; setCloudStatus('newer'); return; }
-      /* both sides moved on. If this device is at least as far along on every progress counter it simply wins; otherwise the player chooses */
-      if(cloudDominates(cloudSnapshot(), row.data)){ m.rev = row.rev; lsSet(SYNC_KEY, m); return cloudPatch(row.rev, o); }
+      /* both sides moved on: nothing is overwritten until the player chooses */
       cloud.row = row; cloud.wantAdopt = false; setCloudStatus('conflict');
     });
   }
@@ -10713,13 +10731,15 @@
     if(!cloud.auth || cloud.busy) return Promise.resolve();
     if(o.push && (cloud.meta.rev===null || !cloud.meta.dirty)) o.push = false;
     if(cloud.status==='conflict' || cloud.status==='newer'){ if(!o.manual) return Promise.resolve(); }
+    var ep = cloud.epoch; cloud.startSeq = cloud.seq;
     cloud.busy = true; if(!o.keepalive) setCloudStatus('syncing');
-    return (o.push ? cloudPatch(cloud.meta.rev, o) : cloudStep(o, 0)).catch(cloudError).then(function(){ cloud.busy = false; });
+    return (o.push ? cloudPatch(cloud.meta.rev, o) : cloudStep(o, 0)).catch(cloudError).then(function(){ if(ep===cloud.epoch) cloud.busy = false; });
   }
-  function cloudFlush(){ if(cloud.auth && cloud.meta.dirty && cloud.meta.rev!==null && cloud.status!=='conflict' && cloud.status!=='newer'){ cloudSync({push:true, keepalive:true}); } }
+  function cloudFlush(){ if(!holdPersist && cloud.auth && cloud.meta.dirty && cloud.meta.rev!==null && cloud.status!=='conflict' && cloud.status!=='newer'){ cloudSync({push:true, keepalive:true}); } }
   onPersist = function(){
     if(!cloud.auth) return;
     cloud.seq++;
+    if(cloud.wantAdopt && !cloud.meta.dirty) return;   /* boot-time saves must not count as player changes before the first sync has compared the two sides */
     if(cloud.status==='newer' && cloud.row){   /* playing on after a newer online save appeared: both sides changed, the next upload sorts it out */
       if(cloud.meta.rev===null){ setCloudStatus('conflict'); return; }
       cloud.meta.dirty = true; lsSet(SYNC_KEY, cloud.meta); cloud.row = null; setCloudStatus('dirty'); cloudSchedule(15000); return;

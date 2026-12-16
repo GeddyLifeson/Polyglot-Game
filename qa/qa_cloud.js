@@ -100,12 +100,11 @@ function mockBackend(){
   await until(B, () => /✓/.test(document.querySelector('#btn-cloud').textContent));
   log('after the reload it shows as synced', /✓/.test(await btnText(B)), await btnText(B));
 
-  // 5a. the second device only booted (a boot-time save bumps the revision), then this one plays: it is further along, so it just wins
+  // 5a. B has only booted; A reloads and picks up whatever B left online (first sync after load may adopt), no prompt
   await until(B, () => /✓/.test(document.querySelector('#btn-cloud').textContent)); await B.waitForTimeout(800);
   const setStats = (page, xp, relays) => page.evaluate(([x, r]) => { const Q = window.__QA; Q.save.stats.xpLifetime = x; Q.save.stats.relaysCleared = r; Q.persist(); }, [xp, relays]);
-  await setStats(A, 2000, 3); await flush(A);
-  const won = await until(A, () => /✓/.test(document.querySelector('#btn-cloud').textContent)); await A.waitForTimeout(300);
-  log('further along on every counter: uploads over a moved revision with no prompt', won && rowOf().data.stats.xpLifetime === 2000 && await A.locator('.cloud-choice').count() === 0, {xp: rowOf().data.stats.xpLifetime, rev: rowOf().rev});
+  await A.reload(); await A.waitForFunction(() => window.__QA); await until(A, () => /✓/.test(document.querySelector('#btn-cloud').textContent)); await A.waitForTimeout(500);
+  log('a reloaded device is in sync with no prompt', await A.locator('.cloud-choice').count() === 0 && /✓/.test(await btnText(A)));
 
   // 5b. real divergence: A clears more relays, B earns more XP. B is the second to upload and gets a choice; nothing is overwritten
   await setStats(A, 2000, 10); await flush(A); await until(A, () => /✓/.test(document.querySelector('#btn-cloud').textContent)); await A.waitForTimeout(300);
