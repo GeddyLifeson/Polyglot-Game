@@ -223,6 +223,29 @@ confirm, then reloads. Helpers `exportSaveCode()`, `decodeSaveCode()`, `renderTr
 the round trip is tested at the end of `qa/qa_ladder.js`. The panel's ~18 `_t()` strings are not yet translated
 (English fallback) — run `tools/l10n_prep.py` and translate the `ui` deltas when convenient.
 
+## 2026-12-16: Cloud saves (sign in, progress follows you)
+
+☁️ Cloud in the header: email + password (Supabase Auth over plain `fetch`, no SDK, no third-party script) and one table,
+`public.saves` (one row per user: `data` jsonb, `rev`, `updated_at`; RLS on, own-row policies only; a trigger owns `rev`
+and `updated_at`; checks cap `data` at 256 KB). Project `polyglot-voyager` (`bkhcjuftpruwytafrbcz`, org The Lair, us-east-2).
+Only the publishable key is in the page (`CLOUD_KEY`). Dashboard settings the code relies on (not settable from the
+MCP, set by hand): Authentication > Providers > Email: **Confirm email OFF** (the built-in mailer allows ~2 mails an
+hour), minimum password length 8; URL Configuration: Site URL `https://geddylifeson.github.io/Polyglot-Game/`.
+There is no password reset yet (needs custom SMTP); the 💾 Transfer code is the backup.
+
+How it syncs (`index.html`, the "Cloud save" block above the Transfer handlers):
+- `persist()` calls `onPersist`, which marks the device dirty and schedules an upload (15 s, coalesced); page hide /
+  tab hidden flushes at once (keepalive). Each device keeps `polyglotBistro.sync` = {uid, rev, dirty, at}; the session
+  is `polyglotBistro.auth`. Neither is part of the save or the transfer code.
+- Upload is `PATCH ... rev=eq.<last synced rev>`: if the online row moved, nothing is overwritten. Then: this device
+  further along on every progress counter (warp jumps, lifetime XP, relays cleared, words learned) wins silently;
+  otherwise the Cloud panel shows both summaries and the player picks (`btn-cloud-use` / `btn-cloud-keep`).
+- Only the first sync after load or sign-in may swap in a newer online save (and reload); later checks just show a
+  warning on the button, so a round is never reloaded under the player.
+- Wipe while signed in deletes the online row first; if that fails nothing is wiped.
+- Tests: `qa/qa_cloud.js` (`node qa/with_server.js qa/qa_cloud.js`) runs two devices against an in-process mock of
+  Auth + the table. The new panel strings are English until `tools/l10n_prep.py` is re-run and translated.
+
 ## Machine quirks that cost time
 
 - Norton's TLS root breaks Python HTTPS. Fix per environment: run `tools/export_local_roots.ps1`, then append

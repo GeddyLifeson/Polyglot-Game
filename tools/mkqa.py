@@ -22,7 +22,8 @@ hook = """
     dungeonItemIds: dungeonItemIds, vocabForTier: vocabForTier,
     enterDungeon: enterDungeon, showHome: showHome, showHub: showHub, showTopics: showTopics,
     showDungeonIntro: showDungeonIntro, nextRound: nextRound, makeRound: makeRound, renderPhrasebook: renderPhrasebook,
-    PRON: PRON, pronLine: pronLine, pronRefresh: pronRefresh
+    PRON: PRON, pronLine: pronLine, pronRefresh: pronRefresh,
+    wipeSave: wipeSave, cloudSync: cloudSync, cloudState: function(){ return {status: cloud.status, meta: cloud.meta, signedIn: !!cloud.auth}; }
   };
 
   save.journey.set = true;   /* QA drives the Journey screen explicitly via showJourney() */

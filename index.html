@@ -433,6 +433,9 @@
   /* phrasebook */
   .overlay{ position:fixed; inset:0; background:rgba(2,8,5,.8); backdrop-filter:blur(2px); display:flex; align-items:center; justify-content:center; padding:16px; z-index:50; }
   .phrasebook-panel{ width:100%; max-width:760px; max-height:82vh; display:flex; flex-direction:column; background:var(--surface); border:1px solid var(--line); border-radius:14px; box-shadow:var(--shadow); overflow:hidden; }
+  .cloud-lab{ display:block; font-size:12px; color:var(--paper-dim); margin:0 0 10px; }
+  .cloud-in{ display:block; width:100%; box-sizing:border-box; margin-top:4px; padding:9px 10px; font-size:15px; background:var(--surface-2); color:var(--paper); border:1px solid var(--line); border-radius:8px; }
+  .cloud-choice{ margin:12px 0; padding:10px 12px; border:1px solid var(--brass); border-radius:10px; background:var(--surface-2); font-size:12.5px; line-height:1.5; }
   .pb-head{ display:flex; justify-content:space-between; align-items:center; padding:16px 18px; border-bottom:1px solid var(--line); }
   .pb-body{ overflow:auto; padding:6px 18px 18px; }
   .pb-controls{ display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:8px 0 10px; }
@@ -499,6 +502,7 @@
       <button class="btn btn-sm btn-ghost" id="btn-phrasebook" data-t>🗂️ Lexicon</button>
       <button class="btn btn-sm btn-ghost" id="btn-mute" aria-pressed="false" title="Toggle pronunciation">🔊 Sound</button>
       <button class="btn btn-sm btn-ghost" id="btn-voices" title="Choose the voice used for each language" data-t>🎙️ Voices</button>
+      <button class="btn btn-sm btn-ghost" id="btn-cloud" title="Sign in to keep your progress online and play on any device" data-t>☁️ Cloud</button>
       <button class="btn btn-sm btn-ghost" id="btn-transfer" title="Move your progress to another device with a transfer code" data-t>💾 Transfer</button>
     </div>
   </div>
@@ -737,6 +741,16 @@
         </table>
       </div>
     </div>
+  </div>
+</div>
+
+<div class="overlay" id="cloud-overlay" hidden>
+  <div class="phrasebook-panel" style="max-width:460px;">
+    <div class="pb-head">
+      <h3 style="font-size:17px;" data-t>☁️ Cloud save</h3>
+      <button class="btn btn-sm" id="btn-close-cloud" data-t>Close</button>
+    </div>
+    <div class="pb-body" id="cloud-body"></div>
   </div>
 </div>
 
@@ -6934,7 +6948,11 @@
     persist(); checkCommendations(); persist();
     return true;
   }
-  function wipeSave(){ try{ localStorage.removeItem(KEY); }catch(e){} location.reload(); }
+  /* signed in: the cloud copy goes first, so a wiped device is not refilled from it on the next load */
+  function wipeSave(onFail){
+    cloudWipe().then(function(){ try{ localStorage.removeItem(KEY); }catch(e){} location.reload(); },
+      function(){ toast(_t('⚠️ Could not delete the cloud save, so nothing was wiped. Check your connection and try again.')); if(onFail) onFail(); });
+  }
   function renderWarpCard(){
     var card = document.getElementById('warp-card'); if(!card) return;
     var claim = warpClaimable(), cores = warpCores(), jumps = (save.warp && save.warp.jumps)||0;
@@ -6956,9 +6974,9 @@
     var b = document.getElementById('btn-wipe'), armed = 0;
     b.addEventListener('click', function(){
       armed++;
-      if(armed===1){ b.textContent = _t('⚠️ This deletes everything on this device, warp cores included. Click again to confirm.'); return; }
+      if(armed===1){ b.textContent = cloudSignedIn() ? _t('⚠️ This deletes everything on this device and your cloud save, warp cores included. Click again to confirm.') : _t('⚠️ This deletes everything on this device, warp cores included. Click again to confirm.'); return; }
       if(armed===2){ b.textContent = _t('🗑️ Last chance — click once more to wipe'); return; }
-      wipeSave();
+      b.disabled = true; wipeSave(renderWipeRow);
     });
   }
   function awardDark(dm){ if(dm>0){ save.dark = (save.dark||0) + dm; bumpStat('darkEarned', dm); } return dm; }
@@ -7028,12 +7046,16 @@
     if(save.ascension>0 && !save.interference.length){ save.interference = ['compress']; } save.ascension = 0; })();
   var learnedSet = new Set(save.learned);
   var factsShown = new Set(save.facts);
+  var onPersist = null;   /* set by the cloud-save module: marks the save as changed since the last upload */
+  var holdPersist = false;   /* true while an online save is being written to this device, so the in-memory save cannot overwrite it before the reload */
   function persist(){
+    if(holdPersist) return;
     try{
       save.learned = Array.from(learnedSet);
       save.facts = Array.from(factsShown);
       localStorage.setItem(KEY, JSON.stringify(save));
     }catch(e){}
+    if(onPersist) onPersist();
   }
 
   /* one id -> item index across every pool (build.py guarantees ids are globally unique) */
@@ -7771,7 +7793,7 @@
    'screen-shop','shop-balance','shop-grid','btn-close-shop',
    'hud-level','hud-stars','hud-words','hud-words-max','hud-best','hud-chain','pv-chain','btn-reroll-perk','btn-scan',
    'home-profile','storm-card','asc-row','btn-open-log','screen-event','ev-icon','ev-title','ev-desc','ev-grid','screen-log','log-body','btn-close-log','pl-flags','btn-voices','voices-overlay','voices-body','btn-close-voices','btn-phrasebook','btn-mute','phrasebook-overlay','btn-close-phrasebook','pb-tbody','pb-progress','pb-tier','pb-search','pb-count',
-   'toast','btn-transfer','transfer-overlay','transfer-body','btn-close-transfer'
+   'toast','btn-transfer','transfer-overlay','transfer-body','btn-close-transfer','btn-cloud','cloud-overlay','cloud-body','btn-close-cloud'
   ].forEach(function(id){ el[id.replace(/-([a-z])/g,function(m,c){return c.toUpperCase();})] = document.getElementById(id); });
 
   /* ============================= STATE ============================= */
@@ -10549,9 +10571,9 @@
   }
   function saveSummary(p){
     var langs = ((p.journey && p.journey.langs) || []).filter(function(l){ return LANG_META[l]; }).map(function(l){ return LANG_META[l].flag; }).join(' ');
-    return _t('{flags} · {xp} XP · {relays} relays cleared · {words} words learned', {flags:langs || '—', xp:p.xp||0, relays:(p.stats && p.stats.relaysCleared)||0, words:(p.learned||[]).length});
+    return _t('{flags} · {xp} XP · {relays} relays cleared · {words} words learned', {flags:langs || '—', xp:Number(p.xp)||0, relays:Number(p.stats && p.stats.relaysCleared)||0, words:(p.learned||[]).length});
   }
-  function applyImportedSave(p){ try{ localStorage.setItem(KEY, JSON.stringify(p)); }catch(e){ toast(_t('⚠️ Could not write the save on this device.')); return; } toast(_t('💾 Progress restored — reloading…')); setTimeout(function(){ location.reload(); }, 600); }
+  function applyImportedSave(p){ try{ localStorage.setItem(KEY, JSON.stringify(p)); }catch(e){ toast(_t('⚠️ Could not write the save on this device.')); return; } holdPersist = true; cloudMarkImported(); toast(_t('💾 Progress restored — reloading…')); setTimeout(function(){ location.reload(); }, 600); }
   function renderTransferPanel(){
     var b = el.transferBody;
     b.innerHTML = '<p class="preview-sub" style="margin:0 0 10px;">'+_t('Progress is stored on this device only. To carry it to another device, copy the code below there and use <b>Import</b>; or paste a code from another device to replace what is here.')+'</p>'+
@@ -10576,6 +10598,250 @@
     document.getElementById('btn-transfer-import').addEventListener('click', function(){ tryImport(inp.value); });
     document.getElementById('transfer-file').addEventListener('change', function(){ var f = this.files && this.files[0]; if(!f) return; var r = new FileReader(); r.onload = function(){ inp.value = String(r.result||'').trim(); tryImport(inp.value); }; r.readAsText(f); });
   }
+  /* ---- Cloud save: sign in once and the save follows you to any device.
+     Plain fetch against Supabase Auth and one table (saves: one row per player, row-level security so a player can only
+     touch their own). No SDK and no third-party script. Each device remembers the revision it last synced (SYNC_KEY):
+     a newer online save replaces an untouched device, and if both sides changed nothing is overwritten until the
+     player picks one. The session lives in AUTH_KEY, outside the save, so it never lands in a transfer code. ---- */
+  var CLOUD_URL = 'https://bkhcjuftpruwytafrbcz.supabase.co', CLOUD_KEY = 'sb_publishable_JpaoWz8dNpL_wKL4U6zOeQ_ry266-d3';
+  var AUTH_KEY = 'polyglotBistro.auth', SYNC_KEY = 'polyglotBistro.sync';
+  var cloud = {auth:null, meta:{uid:null, rev:null, dirty:false}, status:'out', err:'', busy:false, timer:null, seq:0, row:null, last:0, wantAdopt:false, epoch:0, startSeq:0};   /* wantAdopt: the first sync after boot or sign-in may swap in a newer online save; later syncs only report it */
+  function lsGet(k){ try{ var v = localStorage.getItem(k); return v ? JSON.parse(v) : null; }catch(e){ return null; } }
+  function lsSet(k, v){ try{ if(v===null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); }catch(e){} }
+  function cloudSignedIn(){ return !!cloud.auth; }
+  function canon(v){ if(Array.isArray(v)) return '['+v.map(canon).join(',')+']'; if(v && typeof v==='object') return '{'+Object.keys(v).sort().map(function(k){ return JSON.stringify(k)+':'+canon(v[k]); }).join(',')+'}'; return JSON.stringify(v); }
+  function cloudSnapshot(){ var d = JSON.parse(JSON.stringify(save)); d.learned = Array.from(learnedSet); d.facts = Array.from(factsShown); return d; }
+  function cloudValid(p){ return !!(p && typeof p==='object' && !Array.isArray(p) && p.journey && Array.isArray(p.journey.langs) && p.stats && typeof p.stats==='object' && (p.xp===undefined || typeof p.xp==='number') && (p.learned===undefined || Array.isArray(p.learned))); }
+  function localHasProgress(){ return (save.xp||0)>0 || (save.stats.relaysCleared||0)>0 || learnedSet.size>0 || Object.keys(save.clearedDungeons||{}).length>0 || ((save.warp&&save.warp.jumps)||0)>0; }
+  function cfetch(path, o){
+    o = o || {}; var h = {'apikey':CLOUD_KEY, 'Content-Type':'application/json'}; if(o.token) h.Authorization = 'Bearer '+o.token; if(o.prefer) h.Prefer = o.prefer;
+    return fetch(CLOUD_URL+path, {method:o.method||'GET', headers:h, body:o.body!==undefined ? JSON.stringify(o.body) : undefined, keepalive:!!o.keepalive}).then(function(r){
+      return r.text().then(function(t){
+        var j = null; try{ j = t ? JSON.parse(t) : null; }catch(e){}
+        if(!r.ok){ var e = new Error((j && (j.msg || j.error_description || j.message || j.error)) || ('HTTP '+r.status)); e.status = r.status; e.code = j && (j.error_code || j.code); throw e; }
+        return j;
+      });
+    });
+  }
+  function setAuth(r){
+    if(!r || !r.access_token || !r.refresh_token || !r.user || !r.user.id) throw new Error('auth');
+    cloud.auth = {access_token:r.access_token, refresh_token:r.refresh_token, expires_at:r.expires_at || (Math.floor(Date.now()/1000) + (r.expires_in||3600)), uid:r.user.id, email:r.user.email || ''};
+    lsSet(AUTH_KEY, cloud.auth);
+  }
+  function clearAuth(){
+    cloud.epoch++; cloud.busy = false; cloud.wantAdopt = false;
+    cloud.auth = null; cloud.row = null; cloud.meta = {uid:null, rev:null, dirty:false}; lsSet(AUTH_KEY, null); lsSet(SYNC_KEY, null);
+    if(cloud.timer){ clearTimeout(cloud.timer); cloud.timer = null; }
+    setCloudStatus('out');
+  }
+  var refreshing = null;
+  function cloudToken(){
+    var a = cloud.auth; if(!a) return Promise.reject(new Error('signed-out'));
+    var st = lsGet(AUTH_KEY);   /* another tab may have refreshed already: refresh tokens are single-use */
+    if(st && st.uid===a.uid && typeof st.access_token==='string' && typeof st.refresh_token==='string' && +st.expires_at > a.expires_at){ a = cloud.auth = {access_token:st.access_token, refresh_token:st.refresh_token, expires_at:+st.expires_at, uid:st.uid, email:typeof st.email==='string' ? st.email : a.email}; }
+    if(a.expires_at - 60 > Date.now()/1000) return Promise.resolve(a.access_token);
+    if(!refreshing){
+      refreshing = cfetch('/auth/v1/token?grant_type=refresh_token', {method:'POST', body:{refresh_token:a.refresh_token}}).then(function(r){ setAuth(r); return cloud.auth.access_token; })
+        .catch(function(e){
+          var st2 = lsGet(AUTH_KEY);
+          if(st2 && cloud.auth && st2.uid===cloud.auth.uid && st2.refresh_token!==a.refresh_token){ cloud.auth = {access_token:st2.access_token, refresh_token:st2.refresh_token, expires_at:+st2.expires_at, uid:st2.uid, email:typeof st2.email==='string' ? st2.email : ''}; return cloud.auth.access_token; }
+          if(e.status===400 || e.status===401 || e.status===403){ clearAuth(); toast(_t('☁️ Your online session expired — sign in again to keep syncing. Progress on this device is untouched.')); } throw e; })
+        .then(function(t){ refreshing = null; return t; }, function(e){ refreshing = null; throw e; });
+    }
+    return refreshing;
+  }
+  function cloudRest(method, qs, body, keepalive, retried){
+    var ep = cloud.epoch;
+    return cloudToken().then(function(t){ return cfetch('/rest/v1/saves'+qs, {method:method, token:t, body:body, prefer:'return=representation', keepalive:keepalive}); }).then(function(r){
+      if(ep!==cloud.epoch){ var e = new Error('stale'); e.stale = true; throw e; }   /* signed out or switched account while this was in flight */
+      return r;
+    }, function(e){
+      if(e && e.status===401 && !retried && cloud.auth && ep===cloud.epoch){ cloud.auth.expires_at = 0; return cloudRest(method, qs, body, keepalive, true); }   /* clock skew or a revoked token: one forced refresh */
+      throw e;
+    });
+  }
+  function cloudUidQs(){ return 'user_id=eq.'+encodeURIComponent(cloud.auth.uid); }
+  function cloudWhen(iso){ try{ return new Date(iso).toLocaleString(); }catch(e){ return ''; } }
+  function cloudStatusText(){
+    var s = cloud.status;
+    return s==='idle' ? _t('Saved online')+(cloud.meta.at ? ' · '+cloudWhen(cloud.meta.at) : '') : s==='dirty' ? _t('Changes will upload in a moment') : s==='syncing' ? _t('Syncing…') :
+      s==='offline' ? _t('Offline — will retry') : s==='conflict' ? _t('This device and the online save both changed — choose which to keep.') : s==='newer' ? _t('A newer save is online — load it to continue from there.') :
+      s==='error' ? _t('Sync problem: {msg}', {msg:cloud.err || '?'}) : '';
+  }
+  function setCloudStatus(s, msg){
+    cloud.status = s; cloud.err = msg || '';
+    el.btnCloud.textContent = _t('☁️ Cloud') + ({idle:' ✓', dirty:' …', syncing:' …', offline:' ⚠️', error:' ⚠️', conflict:' ⚠️', newer:' ⚠️'}[s] || '');
+    el.btnCloud.title = s==='out' ? _t('Sign in to keep your progress online and play on any device') : cloudStatusText();
+    if(!el.cloudOverlay.hidden && cloud.auth){ renderCloudPanel(); }
+  }
+  function cloudError(e){
+    if(!cloud.auth || (e && e.stale)) return;
+    if(cloud.wantAdopt){ cloud.wantAdopt = false; if(cloud.seq!==cloud.startSeq && cloud.meta.rev!==null){ cloud.meta.dirty = true; lsSet(SYNC_KEY, cloud.meta); } }   /* a failed first sync must not reload the page later, mid-round */
+    if(e && e.status===undefined){ setCloudStatus('offline'); cloudSchedule(60000); return; }
+    if(e && (e.status>=500 || e.status===429)){ setCloudStatus('error', e.message); cloudSchedule(60000); return; }
+    setCloudStatus('error', (e && e.message) || '?');
+  }
+  function cloudSchedule(ms){ if(cloud.timer) return; cloud.timer = setTimeout(function(){ cloud.timer = null; cloudSync({push:cloud.meta.rev!==null && cloud.meta.dirty}); }, ms); }
+  function cloudSynced(row, dirty){ var m = cloud.meta; m.uid = cloud.auth.uid; m.rev = row.rev; m.at = row.updated_at; m.dirty = dirty; m.sent = null; lsSet(SYNC_KEY, m); cloud.row = null; cloud.wantAdopt = false; cloud.last = Date.now(); setCloudStatus(dirty ? 'dirty' : 'idle'); if(dirty) cloudSchedule(5000); }
+  function cloudAdopt(row){
+    holdPersist = true;
+    try{ localStorage.setItem(KEY, JSON.stringify(row.data)); }catch(e){ holdPersist = false; setCloudStatus('error', _t('Could not write the save on this device.')); return; }
+    cloud.meta = {uid:cloud.auth.uid, rev:row.rev, dirty:false, at:row.updated_at}; lsSet(SYNC_KEY, cloud.meta);
+    toast(_t('☁️ Loaded your online progress — reloading…')); setTimeout(function(){ location.reload(); }, 500);
+  }
+  function cloudTooBig(data){ if(JSON.stringify(data).length > 200000){ setCloudStatus('error', _t('The save is too large to upload.')); return true; } return false; }
+  function cloudInsert(depth){
+    var data = cloudSnapshot(), seq = cloud.seq; if(cloudTooBig(data)) return Promise.resolve();
+    cloud.meta.sent = fnvHex(canon(data)); lsSet(SYNC_KEY, cloud.meta);
+    return cloudRest('POST', '', {user_id:cloud.auth.uid, data:data}).then(function(rows){ cloudSynced(rows[0], cloud.seq!==seq); },
+      function(e){ if(e.status===409 && !depth) return cloudStep({}, 1); throw e; });
+  }
+  function cloudPatch(rev, o){
+    var data = cloudSnapshot(), seq = cloud.seq; if(cloudTooBig(data)) return Promise.resolve();
+    cloud.meta.sent = fnvHex(canon(data)); lsSet(SYNC_KEY, cloud.meta);
+    return cloudRest('PATCH', '?'+cloudUidQs()+'&rev=eq.'+rev, {data:data}, !!(o && o.keepalive) && JSON.stringify(data).length < 60000).then(function(rows){
+      if(!rows || !rows.length) return cloudStep({}, 0);   /* the online copy moved on (or was deleted): find out where things stand */
+      cloudSynced(rows[0], cloud.seq!==seq);
+    });
+  }
+  function cloudStep(o, depth){
+    var m = cloud.meta;
+    return cloudRest('GET', '?select=data,rev,updated_at&limit=1').then(function(rows){
+      var row = rows && rows[0];
+      if(!row) return cloudInsert(depth);
+      if(!cloudValid(row.data)){ setCloudStatus('error', _t('The online save could not be read.')); return; }
+      if(m.sent && m.uid===cloud.auth.uid && m.rev!==null && row.rev===m.rev+1 && fnvHex(canon(row.data))===m.sent){   /* our own upload landed while the page was closing */
+        cloudSynced(row, fnvHex(canon(cloudSnapshot()))!==m.sent); return;
+      }
+      if(m.uid===cloud.auth.uid && m.rev===row.rev && (!m.at || m.at===row.updated_at)){ if(m.dirty) return cloudPatch(row.rev, o); cloudSynced(row, cloud.wantAdopt && cloud.seq!==cloud.startSeq); return; }
+      var mayAdopt = !!(o.adopt || cloud.wantAdopt) && !o.soft;
+      if(m.rev===null || m.uid!==cloud.auth.uid){
+        if(!localHasProgress()){ if(mayAdopt) return cloudAdopt(row); cloud.row = row; setCloudStatus('newer'); return; }
+        if(canon(row.data)===canon(cloudSnapshot())){ cloudSynced(row, false); return; }
+        cloud.row = row; cloud.wantAdopt = false; setCloudStatus('conflict'); return;
+      }
+      if(!m.dirty){ if(mayAdopt) return cloudAdopt(row); cloud.row = row; setCloudStatus('newer'); return; }
+      /* both sides moved on: nothing is overwritten until the player chooses */
+      cloud.row = row; cloud.wantAdopt = false; setCloudStatus('conflict');
+    });
+  }
+  /* the only function that talks to the server about the save; o.push = upload now, o.soft = look but never reload, o.keepalive = page is closing */
+  function cloudSync(o){
+    o = o || {};
+    if(!cloud.auth || cloud.busy) return Promise.resolve();
+    if(o.push && (cloud.meta.rev===null || !cloud.meta.dirty)) o.push = false;
+    if(cloud.status==='conflict' || cloud.status==='newer'){ if(!o.manual) return Promise.resolve(); }
+    var ep = cloud.epoch; cloud.startSeq = cloud.seq;
+    cloud.busy = true; if(!o.keepalive) setCloudStatus('syncing');
+    return (o.push ? cloudPatch(cloud.meta.rev, o) : cloudStep(o, 0)).catch(cloudError).then(function(){ if(ep===cloud.epoch) cloud.busy = false; });
+  }
+  function cloudFlush(){ if(!holdPersist && cloud.auth && cloud.meta.dirty && cloud.meta.rev!==null && cloud.status!=='conflict' && cloud.status!=='newer'){ cloudSync({push:true, keepalive:true}); } }
+  onPersist = function(){
+    if(!cloud.auth) return;
+    cloud.seq++;
+    if(cloud.wantAdopt && !cloud.meta.dirty) return;   /* boot-time saves must not count as player changes before the first sync has compared the two sides */
+    if(cloud.status==='newer' && cloud.row){   /* playing on after a newer online save appeared: both sides changed, the next upload sorts it out */
+      if(cloud.meta.rev===null){ setCloudStatus('conflict'); return; }
+      cloud.meta.dirty = true; lsSet(SYNC_KEY, cloud.meta); cloud.row = null; setCloudStatus('dirty'); cloudSchedule(15000); return;
+    }
+    if(cloud.meta.rev===null) return;   /* first sync not done yet: it uploads the current save anyway */
+    if(!cloud.meta.dirty){ cloud.meta.dirty = true; lsSet(SYNC_KEY, cloud.meta); }
+    if(cloud.status==='idle') setCloudStatus('dirty');
+    cloudSchedule(15000);
+  };
+  function cloudMarkImported(){ if(cloud.auth && cloud.meta.rev!==null){ cloud.meta.dirty = true; lsSet(SYNC_KEY, cloud.meta); } }
+  function cloudWipe(){
+    if(!cloud.auth) return Promise.resolve();
+    return cloudRest('DELETE', '?'+cloudUidQs()).then(function(){ cloud.meta = {uid:cloud.auth.uid, rev:null, dirty:false}; lsSet(SYNC_KEY, cloud.meta); });
+  }
+  function cloudSignOut(){ var t = cloud.auth && cloud.auth.access_token; if(t){ cfetch('/auth/v1/logout?scope=local', {method:'POST', token:t}).catch(function(){}); } clearAuth(); }
+  function cloudLogin(mode, email, pw){
+    return cfetch(mode==='up' ? '/auth/v1/signup' : '/auth/v1/token?grant_type=password', {method:'POST', body:{email:email, password:pw}}).then(function(r){
+      if(!r || !r.access_token){ var c = new Error('confirm'); c.confirm = true; throw c; }
+      setAuth(r);
+      if(cloud.meta.uid!==cloud.auth.uid){ cloud.meta = {uid:cloud.auth.uid, rev:null, dirty:false}; }
+      lsSet(SYNC_KEY, cloud.meta);
+      cloud.wantAdopt = true;
+      return cloudSync({manual:true});
+    });
+  }
+  function cloudAuthMsg(e){
+    if(e.confirm) return _t('Check your email and confirm the address, then sign in.');
+    if(e.status===undefined) return _t('Could not reach the online save. Check your connection.');
+    if(e.code==='invalid_credentials') return _t('Wrong email or password.');
+    if(e.code==='user_already_exists' || /already registered/i.test(e.message||'')) return _t('That email already has an account — use Sign in.');
+    if(e.code==='weak_password') return _t('That password is too weak — use at least 8 characters.');
+    if(e.code==='email_not_confirmed') return _t('Confirm your email address first.');
+    if(e.status===429) return _t('Too many attempts — wait a few minutes and try again.');
+    return _t('Could not sign in: {msg}', {msg:e.message || e.status});
+  }
+  function cloudBtn(id, cls, label){ return '<button class="btn btn-sm '+cls+'" id="'+id+'">'+label+'</button>'; }
+  function renderCloudPanel(){
+    var b = el.cloudBody, a = cloud.auth;
+    if(!a){
+      b.innerHTML = '<p class="preview-sub" style="margin:0 0 12px;">'+_t('Sign in and your progress is saved online: it follows you to any device and survives a cleared browser. Without an account it stays on this device only.')+'</p>'+
+        '<label class="cloud-lab">'+_t('Email')+'<input class="cloud-in" id="cloud-email" type="email" autocomplete="username" maxlength="254" spellcheck="false"></label>'+
+        '<label class="cloud-lab">'+_t('Password (8 characters or more)')+'<input class="cloud-in" id="cloud-pass" type="password" autocomplete="current-password" maxlength="72"></label>'+
+        '<div class="home-actions" style="margin-top:4px;">'+cloudBtn('btn-cloud-in', 'btn-primary', _t('Sign in'))+cloudBtn('btn-cloud-up', 'btn-ghost', _t('Create account'))+'</div>'+
+        '<div class="jc-meta" id="cloud-msg" style="margin-top:8px;min-height:1.4em;"></div>'+
+        '<div class="jc-meta" style="margin-top:10px;">'+_t('There is no password reset yet, so keep a 💾 Transfer code as a backup.')+'</div>';
+      var em = document.getElementById('cloud-email'), pw = document.getElementById('cloud-pass'), msg = document.getElementById('cloud-msg'), bin = document.getElementById('btn-cloud-in'), bup = document.getElementById('btn-cloud-up');
+      function go(mode){
+        var e = em.value.trim(), p = pw.value;
+        if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)){ msg.textContent = _t('Enter a valid email address.'); return; }
+        if(p.length<8 || p.length>72){ msg.textContent = _t('The password needs 8 to 72 characters.'); return; }
+        bin.disabled = bup.disabled = true; msg.textContent = _t('Working…');
+        cloudLogin(mode, e, p).then(function(){ renderCloudPanel(); }, function(err){ bin.disabled = bup.disabled = false; msg.textContent = cloudAuthMsg(err); });
+      }
+      bin.addEventListener('click', function(){ pw.autocomplete = 'current-password'; go('in'); });
+      bup.addEventListener('click', function(){ pw.autocomplete = 'new-password'; go('up'); });
+      pw.addEventListener('keydown', function(ev){ if(ev.key==='Enter'){ go('in'); } });
+      return;
+    }
+    var conflict = (cloud.status==='conflict' || cloud.status==='newer') && cloud.row;
+    b.innerHTML = '<div class="jc-meta" style="margin-bottom:6px;">'+_t('Signed in as')+' <b id="cloud-who"></b></div>'+
+      '<div class="jc-meta" id="cloud-status" style="margin-bottom:8px;"></div>'+
+      '<div class="jc-meta" style="margin-bottom:10px;">'+_t('This device:')+' '+saveSummary(save)+'</div>'+
+      (conflict ? '<div class="cloud-choice"><div>'+(cloud.status==='newer' ? _t('Loading it replaces this device’s progress.') : _t('Whichever you keep replaces the other.'))+'</div>'+
+        '<div class="jc-meta" style="margin:6px 0 2px;">'+_t('Online ({when}): {summary}', {when:cloudWhen(cloud.row.updated_at), summary:saveSummary(cloud.row.data)})+'</div>'+
+        '<div class="home-actions" style="margin-top:8px;">'+cloudBtn('btn-cloud-use', 'btn-primary', _t('☁️ Use the online save'))+(cloud.status==='conflict' ? cloudBtn('btn-cloud-keep', 'btn-ghost', _t('📱 Keep this device’s save')) : '')+'</div></div>' : '')+
+      '<div class="home-actions" style="margin-top:6px;">'+cloudBtn('btn-cloud-sync', 'btn-sm btn-primary', _t('🔄 Sync now'))+cloudBtn('btn-cloud-out', 'btn-ghost', _t('Sign out'))+cloudBtn('btn-cloud-del', 'btn-ghost', _t('🗑️ Delete online save'))+'</div>'+
+      '<div class="jc-meta" id="cloud-msg" style="margin-top:8px;min-height:1.4em;"></div>';
+    document.getElementById('cloud-who').textContent = a.email || '—';
+    document.getElementById('cloud-status').textContent = cloudStatusText();
+    var msg2 = document.getElementById('cloud-msg');
+    document.getElementById('btn-cloud-sync').addEventListener('click', function(){ cloudSync({manual:true, push:cloud.meta.dirty}); });
+    document.getElementById('btn-cloud-out').addEventListener('click', function(){ cloudSignOut(); toast(_t('☁️ Signed out. Progress stays on this device.')); renderCloudPanel(); });
+    var del = document.getElementById('btn-cloud-del');
+    del.addEventListener('click', function(){
+      if(del.getAttribute('data-armed')!=='1'){ del.setAttribute('data-armed','1'); del.textContent = _t('⚠️ Click again: delete the online save and sign out'); return; }
+      del.disabled = true; cloudWipe().then(function(){ cloudSignOut(); toast(_t('🗑️ Online save deleted. Progress stays on this device.')); renderCloudPanel(); }, function(){ del.disabled = false; msg2.textContent = _t('Could not reach the online save. Check your connection.'); });
+    });
+    var use = document.getElementById('btn-cloud-use'), keep = document.getElementById('btn-cloud-keep');
+    if(use){ use.addEventListener('click', function(){ use.disabled = true; if(keep) keep.disabled = true; cloudAdopt(cloud.row); }); }
+    if(keep){ keep.addEventListener('click', function(){
+      use.disabled = keep.disabled = true; var m = cloud.meta; m.uid = cloud.auth.uid; m.rev = cloud.row.rev; m.dirty = true; lsSet(SYNC_KEY, m); cloud.status = 'dirty';
+      cloudSync({manual:true, push:true});
+    }); }
+  }
+  el.btnCloud.addEventListener('click', function(){ renderCloudPanel(); el.cloudOverlay.hidden = false; if(cloud.auth && cloud.status!=='syncing'){ cloudSync({soft:true}); } });
+  el.btnCloseCloud.addEventListener('click', function(){ el.cloudOverlay.hidden = true; });
+  el.cloudOverlay.addEventListener('click', function(e){ if(e.target===el.cloudOverlay){ el.cloudOverlay.hidden = true; } });
+  document.addEventListener('visibilitychange', function(){
+    if(!cloud.auth) return;
+    if(document.visibilityState==='hidden'){ cloudFlush(); }
+    else if(!cloud.meta.dirty && cloud.status==='idle' && Date.now()-cloud.last > 120000){ cloudSync({soft:true}); }
+  });
+  window.addEventListener('pagehide', cloudFlush);
+  window.addEventListener('online', function(){ if(cloud.auth && cloud.status==='offline'){ cloudSync({push:cloud.meta.dirty}); } });
+  (function(){
+    var a = lsGet(AUTH_KEY), m = lsGet(SYNC_KEY);
+    if(a && typeof a.access_token==='string' && typeof a.refresh_token==='string' && typeof a.uid==='string'){
+      cloud.auth = {access_token:a.access_token, refresh_token:a.refresh_token, expires_at:+a.expires_at || 0, uid:a.uid, email:typeof a.email==='string' ? a.email : ''};
+      cloud.meta = (m && m.uid===a.uid) ? {uid:m.uid, rev:(typeof m.rev==='number' ? m.rev : null), dirty:!!m.dirty, at:m.at} : {uid:a.uid, rev:null, dirty:false};
+      cloud.wantAdopt = true; setCloudStatus('syncing'); cloudSync({});
+    } else { setCloudStatus('out'); }
+  })();
   el.btnTransfer.addEventListener('click', function(){ renderTransferPanel(); el.transferOverlay.hidden = false; });
   el.btnCloseTransfer.addEventListener('click', function(){ el.transferOverlay.hidden = true; });
   el.transferOverlay.addEventListener('click', function(e){ if(e.target===el.transferOverlay){ el.transferOverlay.hidden = true; } });
